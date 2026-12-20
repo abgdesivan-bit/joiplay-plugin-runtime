@@ -6,6 +6,35 @@ This is an experimental Ruby-level workaround for the Stock RPG Maker Plugin 1.2
 - `postload.rb` only records that postload was reached. It deliberately does **not** call `GC.enable`.
 - The first `Graphics.update` calls `GC.enable`, then heartbeat logging runs once per 1,800 update calls.
 
+## Problem and rationale
+
+The investigated symptom is a startup failure in one RPG Maker XP game with the unmodified Stock RPG Maker Plugin 1.23.00 native runtime on the tested ARM64 Android device. The previously working baseline was JoiPlay 1.20.580 + Plugin 1.20.70; the newer tested pair was JoiPlay 1.22.001 + Plugin 1.23.00.
+
+Controlled comparison implicated the plugin's native MKXP core rather than a simple JoiPlay launcher-version mismatch: the old/Bridge core launched in the A/B test, while the unmodified Stock core failed. The relevant native library is `libmkxp19.so`.
+
+### Leading mechanism under investigation (not a proven root cause)
+
+The failure occurs around Ruby script-pack loading / allocation. Ruby's conservative GC identifies live Ruby objects by scanning register-save areas and native stack memory for pointer-shaped `VALUE` words.
+
+Static disassembly comparison found a meaningful difference between the working old Bridge core and Stock 1.23.00:
+
+- In the old constructor/GC path, a full temporary Ruby String `VALUE` remains in callee-saved register `x23` across the allocation that can trigger GC; the old GC path preserves and spills that value.
+- In Stock, the constructor turns `x23` into a small low-bit tag, and the Stock GC path reuses `x23` before entering the stack-context scan. It therefore does not preserve the same extra copy of the String pointer in those frames.
+- Stock depends on the temporary String being visible through another saved stack word. A possible explanation is that the scanner's actual stack window or candidate-marking path does not retain that object in the failing case.
+
+This is the strongest current static explanation for why the old core can survive while Stock fails. It remains a hypothesis: the exact live stack bounds, the relevant saved String VALUE, and its mark bit have not all been observed together in the failing device run. The project does **not** claim that a stack-boundary defect, lost root, or final native root cause has been conclusively proven.
+
+### Variant B's purpose
+
+Variant A turned GC back on from the postload callback and still hit the sensitive startup phase. Variant B was designed as a timing experiment:
+
+1. `preload.rb` disables automatic GC before the script pack is decoded.
+2. `postload.rb` confirms it ran but leaves GC disabled.
+3. The first `Graphics.update` re-enables GC from inside the running Ruby game loop.
+4. Heartbeats count wrapped updates, and the GC counter shows whether collection resumes during continued execution.
+
+The hypothesis is that deferring the first collection past the most sensitive portion of script loading may avoid the startup failure. Variant B is **not** a native patch, a proven fix for the GC root issue, or a recommendation to leave GC disabled. If the failsafe is not installed or the `GC.enable` marker never appears, stop the test rather than continuing a long session.
+
 ## Current public script revision
 
 The public copies now use the generic `GameGC` module name and write `game_gc_log.txt`. They no longer log the working directory or exception messages; error records retain the exception class only. The GC disable/re-enable timing and heartbeat sequence are unchanged from the tested Variant B logic.
