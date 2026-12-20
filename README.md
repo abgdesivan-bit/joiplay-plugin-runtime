@@ -4,6 +4,26 @@ Research notes and an experimental Ruby-level workaround for runtime compatibili
 
 **Important:** this is an experimental diagnostic/workaround project, not an official JoiPlay release and not a universal fix. Back up your game folder and saves before testing.
 
+## What problem is this investigating?
+
+On one RPG Maker XP game, the older setup (JoiPlay 1.20.580 + RPG Maker Plugin 1.20.70) was known to launch. With the newer official pair (JoiPlay 1.22.001 + Plugin 1.23.00), the unmodified Stock runtime failed during startup while the game scripts were being loaded. The failure was isolated to the newer plugin's native MKXP core on the tested ARM64 device; this is not evidence that every game or every device fails.
+
+### Leading technical explanation — not yet proven
+
+The investigation focuses on Ruby's garbage collector (GC) and its conservative scan of native stack memory. While the engine allocates/decodes Ruby script strings, a collection may run. Static comparison of the older working Bridge core and the newer Stock core found a register-liveness difference: the older core keeps a full Ruby String VALUE in a saved register across the allocation/GC path, while the Stock core reuses that register for another value. This could leave the Stock collector without the same extra visible reference to a temporary Ruby object.
+
+That is a strong, testable explanation from disassembly, **not a confirmed root cause**. We have not captured the exact live stack interval and the collector's mark decision on the failing device, so the project does not claim that a bad stack boundary or a lost root has been conclusively demonstrated.
+
+### Why Variant B was made
+
+Variant A re-enabled automatic GC from `postload.rb`, too close to the script-loading path where the startup failure was observed. Variant B changes only the timing:
+
+1. `preload.rb` disables automatic Ruby GC before script-pack loading and installs a one-shot `Graphics.update` wrapper.
+2. `postload.rb` records that it ran but deliberately leaves GC disabled.
+3. The first `Graphics.update` re-enables GC, then periodic heartbeat records show that the game continues running and collections resume.
+
+The intent is to move the first automatic collection away from the sensitive loading phase, **not to disable GC permanently and not to repair the native library**. The failsafe and log markers must be checked; stop testing if GC is not re-enabled.
+
 ## Quick Start — test Variant B
 
 ### Confirmed test configuration
